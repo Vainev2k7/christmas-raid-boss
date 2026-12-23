@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin — Christmas Raid Boss</title>
+<style>
+  :root { --bg:#0e1720; --card:#172533; --border:#2a4054; --text:#eef4f8; --muted:#97adc0; --green:#1f9d68; --red:#c82333; --gold:#f5c542; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  header { position:sticky; top:0; z-index:5; background:#12202d; border-bottom:1px solid var(--border); padding:12px 18px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
+  header h1 { margin:0; font-size:1.2rem; color:var(--gold); }
+  .bar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+  .pill { background:#0b131b; border:1px solid var(--border); padding:6px 10px; border-radius:8px; font-size:.9rem; }
+  a.btn, button { padding:8px 12px; border-radius:8px; border:0; cursor:pointer; font-weight:600; text-decoration:none; color:#fff; background:#2b5984; font-size:.9rem; }
+  a.btn.green, button.green { background:var(--green); }
+  button.red { background:var(--red); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  main { max-width:1100px; margin:0 auto; padding:16px; }
+  .tabs { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
+  .tabs button { background:var(--card); border:1px solid var(--border); color:var(--muted); }
+  .tabs button.active { background:#234461; color:#fff; border-color:var(--gold); }
+  .list { display:grid; gap:14px; }
+  .item { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; display:grid; grid-template-columns: 320px 1fr; gap:16px; }
+  @media (max-width: 760px) { .item { grid-template-columns: 1fr; } }
+  .imgbox img { width:100%; max-height:260px; object-fit:contain; background:#091018; border-radius:8px; cursor:zoom-in; }
+  .meta { font-size:.92rem; color:var(--muted); margin-bottom:8px; }
+  .meta b { color:var(--text); }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:8px; }
+  input, select { padding:8px 10px; border-radius:8px; border:1px solid var(--border); background:#0b131b; color:var(--text); font-size:.95rem; }
+  .preview { font-size:.9rem; color:var(--gold); min-height:1.2em; margin-top:4px; }
+  .err { color:#ff7b89; font-size:.9rem; margin-top:4px; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; align-items:center; justify-content:center; z-index:20; padding:16px; cursor:zoom-out; }
+  .modal.open { display:flex; }
+  .modal img { max-width:96vw; max-height:94vh; border-radius:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎄 Admin — Raid Boss</h1>
+  <div class="bar">
+    <span class="pill" id="hpInfo">HP: …</span>
+    <button id="refreshBtn">Làm mới</button>
+    <a class="btn green" href="/api/admin/export.xlsx">⬇ Xuất Excel (.xlsx)</a>
+    <a class="btn" href="/">Trang người chơi</a>
+  </div>
+</header>
+<main>
+  <div class="tabs" id="tabs">
+    <button data-status="ChoDuyet" class="active">Chờ duyệt</button>
+    <button data-status="DaTinh">Đã tính</button>
+    <button data-status="TuChoi">Từ chối</button>
+    <button data-status="HetSuKien">Hết sự kiện</button>
+  </div>
+  <div class="list" id="list">Đang tải…</div>
+</main>
+<div class="modal" id="modal"><img id="modalImg" alt="Ảnh kết quả"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => Number(n || 0).toLocaleString('vi-VN');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+let curStatus = 'ChoDuyet';
+
+function previewDamage(game, raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (game === 'arcaea') {
+    const n = Number(s);
+    if (!Number.isSafeInteger(n) || n <= 0) return 'Score không hợp lệ';
+    const d = Math.floor(n / 10);
+    return `Dame: ${fmt(Math.min(d, 1_000_000))}${d > 1_000_000 ? ` (gốc ${fmt(d)} → cắt về 1.000.000)` : ''}`;
+  }
+  const m = /^(\d{1,3})(?:[.,](\d{1,2}))?%?$/.exec(s);
+  if (!m) return 'Accuracy không hợp lệ (vd: 99.49)';
+  const bp = Number(m[1]) * 100 + Number((m[2] || '').padEnd(2, '0'));
+  if (bp <= 0 || bp > 10000) return 'Accuracy phải > 0 và ≤ 100%';
+  return `Dame: ${fmt(bp * 100)}`;
+}
+
+async function loadState() {
+  const st = await (await fetch('/api/state')).json();
+  $('hpInfo').textContent = `HP: ${fmt(st.hp)} / ${fmt(st.maxHp)} (${st.open ? 'Đang mở' : st.reason})`;
+}
+
+async function loadList() {
+  $('list').textContent = 'Đang tải…';
+  const rows = await (await fetch('/api/admin/submissions?status=' + curStatus)).json();
+  if (!rows.length) { $('list').innerHTML = '<div class="pill">Không có lượt nào.</div>'; return; }
+  $('list').innerHTML = rows.map((r) => `
+    <div class="item" data-id="${r.id}">
+      <div class="imgbox"><img src="/api/admin/image/${r.id}" loading="lazy" alt="Ảnh"></div>
+      <div>
+        <div class="meta">
+          <b>${esc(r.code)}</b> · Discord: <b>${esc(r.discord)}</b> · Game: <b>${esc(r.ingame)}</b> (${r.game === 'arcaea' ? 'Arcaea' : 'Phigros'})<br>
+          Gửi lúc: ${new Date(r.created_at).toLocaleString('vi-VN')}
+        </div>
+        ${curStatus === 'ChoDuyet' ? `
+          <div class="row">
+            <select class="gameSel">
+              <option value="arcaea" ${r.game === 'arcaea' ? 'selected' : ''}>Arcaea (score)</option>
+              <option value="phigros" ${r.game === 'phigros' ? 'selected' : ''}>Phigros (% acc)</option>
+            </select>
+            <input class="valInp" type="text" placeholder="${r.game === 'arcaea' ? 'VD: 9934525' : 'VD: 99.49'}">
+            <button class="green approveBtn">Duyệt</button>
+          </div>
+          <div class="preview"></div>
+          <div class="row">
+            <input class="reasonInp" type="text" placeholder="Lý do từ chối (tuỳ chọn)" style="flex:1">
+            <button class="red rejectBtn">Từ chối</button>
+          </div>
+          <div class="err"></div>
+        ` : `
+          <div class="meta">
+            ${r.status === 'DaTinh' ? `Điểm: <b>${esc(r.input_value)}</b> · Dame áp dụng: <b>${fmt(r.applied_damage)}</b>${r.raw_damage > r.applied_damage ? ` (gốc ${fmt(r.raw_damage)})` : ''} · EXP: <b>${fmt(r.exp)}</b> (×${esc(r.multiplier)})${r.is_kill ? ' 🗡️ Kết liễu' : ''}` : ''}
+            ${r.status === 'TuChoi' ? `Lý do: ${esc(r.reject_reason || '(không ghi)')}` : ''}
+            ${r.reviewed_at ? `<br>Xử lý lúc: ${new Date(r.reviewed_at).toLocaleString('vi-VN')}` : ''}
+          </div>
+        `}
+      </div>
+    </div>
+  `).join('');
+}
+
+$('list').addEventListener('input', (e) => {
+  const item = e.target.closest('.item');
+  if (!item) return;
+  const g = item.querySelector('.gameSel').value;
+  const inp = item.querySelector('.valInp');
+  if (e.target.classList.contains('gameSel')) inp.placeholder = g === 'arcaea' ? 'VD: 9934525' : 'VD: 99.49';
+  item.querySelector('.preview').textContent = previewDamage(g, inp.value);
+});
+
+$('list').addEventListener('click', async (e) => {
+  if (e.target.tagName === 'IMG') {
+    $('modalImg').src = e.target.src; $('modal').classList.add('open'); return;
+  }
+  const item = e.target.closest('.item');
+  if (!item) return;
+  const id = item.dataset.id;
+  const errEl = item.querySelector('.err');
+  if (e.target.classList.contains('approveBtn')) {
+    e.target.disabled = true; errEl.textContent = '';
+    const res = await fetch('/api/admin/approve/' + id, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ game: item.querySelector('.gameSel').value, value: item.querySelector('.valInp').value }),
+    });
+    const d = await res.json().catch(() => ({ error: 'Lỗi' }));
+    if (!res.ok) { errEl.textContent = d.error; e.target.disabled = false; return; }
+    item.remove(); loadState();
+  } else if (e.target.classList.contains('rejectBtn')) {
+    e.target.disabled = true; errEl.textContent = '';
+    const res = await fetch('/api/admin/reject/' + id, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: item.querySelector('.reasonInp').value }),
+    });
+    const d = await res.json().catch(() => ({ error: 'Lỗi' }));
+    if (!res.ok) { errEl.textContent = d.error; e.target.disabled = false; return; }
+    item.remove();
+  }
+});
+
+$('modal').addEventListener('click', () => $('modal').classList.remove('open'));
+$('tabs').addEventListener('click', (e) => {
+  if (!e.target.dataset.status) return;
+  curStatus = e.target.dataset.status;
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b === e.target));
+  loadList();
+});
+$('refreshBtn').addEventListener('click', () => { loadState(); loadList(); });
+loadState(); loadList();
+</script>
+</body>
+</html>
