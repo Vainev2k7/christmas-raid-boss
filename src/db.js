@@ -49,6 +49,26 @@ async function init(maxHp) {
     `INSERT INTO event_state (id, max_hp, hp) VALUES (1, $1, $1) ON CONFLICT (id) DO NOTHING`,
     [maxHp]
   );
+  await pool.query(
+    `WITH dealt AS (
+       SELECT COALESCE(SUM(applied_damage), 0)::bigint AS dmg FROM submissions WHERE status = 'DaTinh'
+     )
+     UPDATE event_state
+     SET max_hp = $1,
+         hp = GREATEST(0, $1 - (SELECT dmg FROM dealt)),
+         ended_at = CASE
+           WHEN $1 - (SELECT dmg FROM dealt) > 0 AND end_reason = 'BossDefeated' THEN NULL
+           WHEN $1 - (SELECT dmg FROM dealt) <= 0 AND ended_at IS NULL THEN now()
+           ELSE ended_at
+         END,
+         end_reason = CASE
+           WHEN $1 - (SELECT dmg FROM dealt) > 0 AND end_reason = 'BossDefeated' THEN NULL
+           WHEN $1 - (SELECT dmg FROM dealt) <= 0 AND end_reason IS NULL THEN 'BossDefeated'
+           ELSE end_reason
+         END
+     WHERE id = 1 AND max_hp <> $1`,
+    [maxHp]
+  );
 }
 
 async function tx(fn) {

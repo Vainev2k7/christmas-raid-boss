@@ -93,7 +93,14 @@ async function testIntegration() {
   assert.equal(wb.getWorksheet('VatPham').rowCount, 3);  // header + 2 DaTinh
   assert.equal(wb.getWorksheet('NguoiChoi').rowCount, 4); // header + 3 players
 
-  // 5. Hết giờ nhưng boss chưa chết -> đóng submit, vẫn xuất Excel được
+  // 5. Đổi BOSS_HP: tự cập nhật max_hp và hp = max(0, BOSS_HP - tổng dame đã tính)
+  await db.init(2_000_000);
+  const stResync = await svc.getState();
+  assert.equal(stResync.maxHp, 2_000_000);
+  assert.equal(stResync.hp, 500_000); // đã gây 1,500,000 dame trước đó
+  assert.equal(stResync.open, true);
+
+  // 6. Hết giờ nhưng boss chưa chết -> đóng submit, vẫn xuất Excel được
   await db.pool.query('UPDATE event_state SET hp = 100, ended_at = NULL, end_reason = NULL WHERE id = 1');
   svc.cfg.eventEnd = new Date(Date.now() - 1000);
   await assert.rejects(() => svc.createSubmission({ discord: 'Eve', ingame: 'E', game: 'arcaea', image: png('img5'), mime: 'image/png' }), /hết hạn/);
@@ -101,7 +108,7 @@ async function testIntegration() {
   assert.equal(wb2.worksheets.length, 3);
 
   await db.pool.end();
-  console.log('✓ Integration tests (DB, concurrency, kill blow, cooldown, duplicate, Excel, time-up)');
+  console.log('✓ Integration tests (DB, concurrency, kill blow, cooldown, duplicate, Excel, BOSS_HP sync, time-up)');
 }
 
 (async () => {
