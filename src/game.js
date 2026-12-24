@@ -2,6 +2,7 @@
 const crypto = require('crypto');
 
 const DAMAGE_CAP = 1_000_000;
+const ARCAEA_MAX_SCORE = 20_000_000;
 
 // Bảng rơi: hệ số biểu diễn bằng mẫu số để tính số nguyên (0.01 = 1/100).
 const DROP_TABLE = [
@@ -11,20 +12,24 @@ const DROP_TABLE = [
   { label: '0.00001', denom: 100000, weight: 60 },
 ];
 
-/** Arcaea: dame = floor(score / 10). Score là số nguyên >= 0. */
+/** Arcaea: dame = floor(score / 10). Score chỉ nhận chuỗi chữ số nguyên dương. */
 function arcaeaDamage(score) {
-  const s = Number(score);
-  if (!Number.isSafeInteger(s) || s < 0 || s > 20_000_000) throw new Error('Score Arcaea không hợp lệ');
+  const str = String(score ?? '').trim();
+  if (!/^\d+$/.test(str)) throw new Error('Score Arcaea phải là số nguyên (vd: 9934525)');
+  const s = Number(str);
+  if (!Number.isSafeInteger(s) || s < 0 || s > ARCAEA_MAX_SCORE) {
+    throw new Error(`Score Arcaea không hợp lệ (0 – ${ARCAEA_MAX_SCORE.toLocaleString('vi-VN')})`);
+  }
   return Math.floor(s / 10);
 }
 
 /**
  * Phigros: dame = accuracy × 1.000.000. Nhận chuỗi phần trăm, tối đa 2 chữ số thập phân
- * ("99.49" hoặc "99,49"). Tính bằng phần vạn × 100 để tránh lỗi số thực.
+ * ("99.49", "99,49", "99.49%"). Tính bằng phần vạn × 100 để tránh lỗi số thực.
  */
 function phigrosDamage(accuracy) {
-  const str = String(accuracy).trim().replace('%', '').replace(',', '.');
-  const m = /^(\d{1,3})(?:\.(\d{1,2}))?$/.exec(str);
+  const str = String(accuracy ?? '').trim();
+  const m = /^(\d{1,3})(?:[.,](\d{1,2}))?%?$/.exec(str);
   if (!m) throw new Error('Accuracy Phigros không hợp lệ (vd: 99.49)');
   const bp = Number(m[1]) * 100 + Number((m[2] || '').padEnd(2, '0'));
   if (bp > 10000) throw new Error('Accuracy tối đa 100%');
@@ -57,4 +62,4 @@ function expFor(appliedDamage, drop) {
   return Math.floor(appliedDamage / drop.denom);
 }
 
-module.exports = { DAMAGE_CAP, DROP_TABLE, arcaeaDamage, phigrosDamage, computeDamage, rollDrop, expFor };
+module.exports = { DAMAGE_CAP, ARCAEA_MAX_SCORE, DROP_TABLE, arcaeaDamage, phigrosDamage, computeDamage, rollDrop, expFor };

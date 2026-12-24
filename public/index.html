@@ -164,7 +164,8 @@ $('form').addEventListener('submit', async (e) => {
     if (!res.ok) throw new Error(data.error);
     localStorage.setItem('raidCodes', JSON.stringify([...myCodes(), data.code]));
     renderCodes();
-    show($('submitMsg'), true, `Đã gửi! Mã submit của bạn:<br><span class="code">${esc(data.code)}</span><br><small>Lưu lại mã để tra cứu. Dame sẽ được tính khi admin duyệt. Lượt tiếp theo sau ${Math.round(state.cooldownSeconds / 60)} phút.</small><br><button type="button" class="cancelBtn" data-code="${esc(data.code)}" style="margin-top:8px;background:#5a232e">↩ Gửi nhầm? Huỷ lượt này</button>`);
+    const waitMin = Math.round(((state && state.cooldownSeconds) || 300) / 60);
+    show($('submitMsg'), true, `Đã gửi! Mã submit của bạn:<br><span class="code">${esc(data.code)}</span><br><small>Lưu lại mã để tra cứu. Dame sẽ được tính khi admin duyệt. Lượt tiếp theo sau ${waitMin} phút.</small><br><button type="button" class="cancelBtn" data-code="${esc(data.code)}" style="margin-top:8px;background:#5a232e">↩ Gửi nhầm? Huỷ lượt này</button>`);
     e.target.image.value = '';
   } catch (err) {
     show($('submitMsg'), false, esc(err.message));
@@ -188,16 +189,18 @@ $('submitMsg').addEventListener('click', (e) => { if (e.target.classList.contain
 $('lookupMsg').addEventListener('click', (e) => { if (e.target.classList.contains('cancelBtn')) cancelCode(e.target.dataset.code, $('lookupMsg')); });
 
 async function lookup(code) {
+  const clean = String(code || '').trim();
+  if (!clean) { show($('lookupMsg'), false, 'Vui lòng nhập mã submit'); return; }
   try {
-    const res = await fetch('/api/lookup/' + encodeURIComponent(code.trim()));
-    const d = await res.json();
+    const res = await fetch('/api/lookup/' + encodeURIComponent(clean));
+    const d = await res.json().catch(() => ({ error: 'Lỗi máy chủ' }));
     if (!res.ok) throw new Error(d.error);
     let html = `<div><span class="code">${esc(d.code)}</span> <span class="status s-${d.status}">${STATUS[d.status]}</span></div>
       <div>${esc(d.discord)} · ${esc(d.ingame)} · ${d.game === 'arcaea' ? 'Arcaea' : 'Phigros'}</div>`;
-    if (d.status === 'ChoDuyet') {
+    if (d.status === 'ChoDuyet' && !(state && state.reason === 'TimeUp')) {
       html += `<button type="button" class="cancelBtn" data-code="${esc(d.code)}" style="margin-top:8px;background:#5a232e">↩ Huỷ lượt gửi (Hoàn tác)</button>`;
     } else if (d.status === 'DaTinh') {
-      html += `<div>Dame: <b>${fmt(d.applied_damage)}</b>${d.raw_damage > d.applied_damage ? ` <small>(gốc ${fmt(d.raw_damage)})</small>` : ''}${d.is_kill ? ' 🗡️ <b>Đòn kết liễu!</b>' : ''}</div>
+      html += `<div>Dame: <b>${fmt(d.applied_damage)}</b>${Number(d.raw_damage) > Number(d.applied_damage) ? ` <small>(gốc ${fmt(d.raw_damage)})</small>` : ''}${d.is_kill ? ' 🗡️ <b>Đòn kết liễu!</b>' : ''}</div>
         <div>Vật phẩm: <b>${fmt(d.exp)} EXP</b> <small>(hệ số ${esc(d.multiplier)})</small></div>`;
     } else if (d.status === 'TuChoi' && d.reject_reason) {
       html += `<div>Lý do: ${esc(d.reject_reason)}</div>`;

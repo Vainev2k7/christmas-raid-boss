@@ -1,6 +1,20 @@
 'use strict';
 const assert = require('node:assert/strict');
+const sharp = require('sharp');
 const { computeDamage, rollDrop, expFor } = require('../src/game');
+
+async function makePng(seed) {
+  let h = 0;
+  for (const ch of String(seed)) h = (h * 31 + ch.charCodeAt(0)) & 0xffffff;
+  return sharp({
+    create: {
+      width: 4,
+      height: 4,
+      channels: 3,
+      background: { r: (h >> 16) & 255, g: (h >> 8) & 255, b: h & 255 },
+    },
+  }).png().toBuffer();
+}
 
 async function testUnit() {
   // Công thức mẫu
@@ -12,11 +26,15 @@ async function testUnit() {
   // Quy ước > 1M về 1M (Arcaea PM có score > 10M)
   assert.deepEqual(computeDamage('arcaea', 10_001_497), { raw: 1_000_149, capped: 1_000_000 });
 
-  // Không hợp lệ
+  // Không hợp lệ (kể cả ký pháp khoa học, dấu % sai chỗ, 3 chữ số thập phân)
   assert.throws(() => computeDamage('arcaea', 0));
   assert.throws(() => computeDamage('arcaea', 9)); // floor(9/10) = 0
+  assert.throws(() => computeDamage('arcaea', '1e6'));
+  assert.throws(() => computeDamage('arcaea', '0x100'));
   assert.throws(() => computeDamage('phigros', '0'));
   assert.throws(() => computeDamage('phigros', '100.01'));
+  assert.throws(() => computeDamage('phigros', '99%.49'));
+  assert.throws(() => computeDamage('phigros', '99.494'));
 
   // EXP làm tròn xuống
   assert.equal(expFor(993_452, { denom: 100 }), 9934);
@@ -46,28 +64,32 @@ async function testIntegration() {
   const svc = require('../src/service');
   const { buildWorkbook } = require('../src/excel');
 
+  await db.pool.query('TRUNCATE submissions RESTART IDENTITY').catch(() => {});
+  await db.pool.query('DELETE FROM event_state').catch(() => {});
   await db.init(1_500_000);
-  await db.pool.query('TRUNCATE submissions RESTART IDENTITY');
-  await db.pool.query('UPDATE event_state SET max_hp = 1500000, hp = 1500000, ended_at = NULL, end_reason = NULL WHERE id = 1');
 
-  const png = (tag) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.from(tag)]);
+  const img1 = await makePng('img1');
+  const img2 = await makePng('img2');
+  const img3 = await makePng('img3');
+  const img4 = await makePng('img4');
+  const img5 = await makePng('img5');
 
-  // 1. Submit + chống trùng ảnh + delay 5 phút
-  const s1 = await svc.createSubmission({ discord: 'Alice#1', ingame: 'Ali', game: 'arcaea', image: png('img1'), mime: 'image/png' });
+  // 1. Submit + chống trùng ảnh + delay 5 phút (kể cả biến thể zero-width / @ / fullwidth)
+  const s1 = await svc.createSubmission({ discord: 'Alice#1', ingame: 'Ali', game: 'arcaea', image: img1 });
   assert.match(s1.code, /^XMAS-/);
-  await assert.rejects(() => svc.createSubmission({ discord: 'Alice#1', ingame: 'Ali', game: 'arcaea', image: png('img2'), mime: 'image/png' }), /chờ/);
-  await assert.rejects(() => svc.createSubmission({ discord: 'Bob#2', ingame: 'Bob', game: 'phigros', image: png('img1'), mime: 'image/png' }), /trùng|trước đó/);
+  await assert.rejects(() => svc.createSubmission({ discord: 'Alice#1', ingame: 'Ali', game: 'arcaea', image: img2 }), /chờ/);
+  await assert.rejects(() => svc.createSubmission({ discord: '@alice#1\u200B', ingame: 'Ali', game: 'arcaea', image: img2 }), /chờ/);
+  await assert.rejects(() => svc.createSubmission({ discord: 'Bob#2', ingame: 'Bob', game: 'phigros', image: img1 }), /trùng|trước đó/);
 
-  const s2 = await svc.createSubmission({ discord: 'Bob#2', ingame: 'Bob', game: 'phigros', image: png('img2'), mime: 'image/png' });
-  const s3 = await svc.createSubmission({ discord: 'Carol#3', ingame: 'Car', game: 'arcaea', image: png('img3'), mime: 'image/png' });
+  const s2 = await svc.createSubmission({ discord: 'Bob#2', ingame: 'Bob', game: 'phigros', image: img2 });
+  const s3 = await svc.createSubmission({ discord: 'Carol#3', ingame: 'Car', game: 'arcaea', image: img3 });
 
   // 2. Duyệt đồng thời 1 lượt: chỉ 1 request thành công
   const rConcurrent = await Promise.allSettled([
     svc.approve(1, { game: 'arcaea', value: '10001497' }, () => 0), // capped 1,000,000, hệ số 0.01
     svc.approve(1, { game: 'arcaea', value: '10001497' }, () => 0),
   ]);
-  const okCount = rConcurrent.filter((x) => x.status === 'fulfilled').length;
-  assert.equal(okCount, 1, 'Không được duyệt 2 lần cùng lúc');
+  assert.equal(rConcurrent.filter((x) => x.status === 'fulfilled').length, 1, 'Không được duyệt 2 lần cùng lúc');
   const first = rConcurrent.find((x) => x.status === 'fulfilled').value;
   assert.equal(first.applied, 1_000_000);
   assert.equal(first.exp, 10_000);
@@ -79,41 +101,53 @@ async function testIntegration() {
   assert.equal(kill.exp, 5_000);
   assert.equal(kill.hpAfter, 0);
   assert.equal(kill.isKill, true);
-
-  const l3 = await svc.lookup(s3.code);
-  assert.equal(l3.status, 'HetSuKien');
+  assert.equal((await svc.lookup(s3.code)).status, 'HetSuKien');
 
   // Boss chết -> đóng submit
-  await assert.rejects(() => svc.createSubmission({ discord: 'Dave', ingame: 'D', game: 'arcaea', image: png('img4'), mime: 'image/png' }), /kết thúc/);
+  await assert.rejects(() => svc.createSubmission({ discord: 'Dave', ingame: 'D', game: 'arcaea', image: img4 }), /kết thúc/);
 
-  // 4. Xuất Excel 3 sheet
+  // 4. Xuất Excel 3 sheet & tổng lượt NguoiChoi khớp 100%
   const wb = await buildWorkbook();
   assert.deepEqual(wb.worksheets.map((w) => w.name), ['LuotDame', 'VatPham', 'NguoiChoi']);
-  assert.equal(wb.getWorksheet('LuotDame').rowCount, 4); // header + 3 subs
-  assert.equal(wb.getWorksheet('VatPham').rowCount, 3);  // header + 2 DaTinh
-  assert.equal(wb.getWorksheet('NguoiChoi').rowCount, 4); // header + 3 players
+  const ng = wb.getWorksheet('NguoiChoi');
+  ng.eachRow((row, idx) => {
+    if (idx === 1) return;
+    const total = row.getCell(4).value;
+    const sumParts = row.getCell(5).value + row.getCell(6).value + row.getCell(7).value + row.getCell(8).value;
+    assert.equal(total, sumParts, 'Tổng lượt gửi phải khớp tổng các trạng thái');
+  });
 
-  // 5. Admin hoàn tác đòn kết liễu -> trả HP, mở lại event, s3 quay lại ChoDuyet
-  const undone = await svc.undoApprove(2);
-  assert.equal(undone.hpAfter, 500_000);
-  const stAfterUndo = await svc.getState();
-  assert.equal(stAfterUndo.hp, 500_000);
-  assert.equal(stAfterUndo.open, true);
-  assert.equal((await svc.lookup(s2.code)).status, 'ChoDuyet');
+  // 5. Hoàn tác một lượt KHÔNG phải kết liễu (s1) sau khi boss chết:
+  //    HP = 1,500,000 - 500,000 = 1,000,000; mở lại event; s2 bỏ cờ is_kill; s3 (HetSuKien) về ChoDuyet.
+  const undoneNonKill = await svc.undoApprove(1);
+  assert.equal(undoneNonKill.hpAfter, 1_000_000);
+  const stAfterUndo1 = await svc.getState();
+  assert.equal(stAfterUndo1.open, true);
+  assert.equal(stAfterUndo1.hp, 1_000_000);
+  assert.equal((await svc.lookup(s1.code)).status, 'ChoDuyet');
+  assert.equal((await svc.lookup(s2.code)).is_kill, false);
   assert.equal((await svc.lookup(s3.code)).status, 'ChoDuyet');
 
-  // Người chơi không thể huỷ lượt đã tính (s1), nhưng huỷ được lượt ChoDuyet (s3) và gửi lại ngay cùng ảnh
+  // Duyệt lại s1 sẽ quay hệ số MỚI (vd rand trả về 5 -> hệ số 0.001 thay vì 0.01 cũ)
+  const reApproved = await svc.approve(1, { game: 'arcaea', value: '10001497' }, () => 5);
+  assert.equal(reApproved.multiplier, '0.001');
+  assert.equal(reApproved.exp, 1_000);
+  assert.equal(reApproved.isKill, true); // HP 1,000,000 - 1,000,000 = 0
+
+  // Hoàn tác s2 rồi từ chối s2 -> vẫn tính cooldown 5 phút, nhưng hết cooldown gửi lại được cùng ảnh img2
+  await svc.undoApprove(2);
+  await svc.reject(2, 'Nhập sai tên');
+  await assert.rejects(() => svc.createSubmission({ discord: 'Bob#2', ingame: 'BobFixed', game: 'phigros', image: img2 }), /chờ/);
+  await db.pool.query(`UPDATE submissions SET created_at = clock_timestamp() - interval '10 minutes' WHERE id = 2`);
+  const s2Retry = await svc.createSubmission({ discord: 'Bob#2', ingame: 'BobFixed', game: 'phigros', image: img2 });
+  assert.match(s2Retry.code, /^XMAS-/);
+
+  // Người chơi huỷ lượt ChoDuyet (s3) và gửi lại ngay
   await assert.rejects(() => svc.cancelByCode(s1.code), /Không thể huỷ/);
   await svc.cancelByCode(s3.code);
   assert.equal(await svc.lookup(s3.code), null);
-  const s3Retry = await svc.createSubmission({ discord: 'Carol#3', ingame: 'Car2', game: 'arcaea', image: png('img3'), mime: 'image/png' });
+  const s3Retry = await svc.createSubmission({ discord: 'Carol#3', ingame: 'Car2', game: 'arcaea', image: img3 });
   assert.match(s3Retry.code, /^XMAS-/);
-
-  // Admin từ chối s2 -> Bob có thể gửi lại đúng ảnh img2 (sau khi hết cooldown)
-  await svc.reject(2, 'Nhập sai tên');
-  await db.pool.query(`UPDATE submissions SET created_at = now() - interval '10 minutes' WHERE id = 2`);
-  const s2Retry = await svc.createSubmission({ discord: 'Bob#2', ingame: 'BobFixed', game: 'phigros', image: png('img2'), mime: 'image/png' });
-  assert.match(s2Retry.code, /^XMAS-/);
 
   // 6. Đổi BOSS_HP: tự cập nhật max_hp và hp = max(0, BOSS_HP - tổng dame đã tính)
   await db.init(2_000_000);
@@ -122,15 +156,19 @@ async function testIntegration() {
   assert.equal(stResync.hp, 1_000_000); // chỉ còn s1 (1,000,000) là DaTinh
   assert.equal(stResync.open, true);
 
-  // 7. Hết giờ nhưng boss chưa chết -> đóng submit, vẫn xuất Excel được
-  await db.pool.query('UPDATE event_state SET hp = 100, ended_at = NULL, end_reason = NULL WHERE id = 1');
+  // 7. Sau khi hết hạn: khoá luôn submit, approve, reject, undo, cancel; ChoDuyet -> HetSuKien; vẫn xuất Excel
   svc.cfg.eventEnd = new Date(Date.now() - 1000);
-  await assert.rejects(() => svc.createSubmission({ discord: 'Eve', ingame: 'E', game: 'arcaea', image: png('img5'), mime: 'image/png' }), /hết hạn/);
+  await assert.rejects(() => svc.createSubmission({ discord: 'Eve', ingame: 'E', game: 'arcaea', image: img5 }), /hết hạn/);
+  await assert.rejects(() => svc.approve(4, { game: 'phigros', value: '99.00' }), /hết hạn|khoá/);
+  await assert.rejects(() => svc.reject(4, 'Trễ'), /hết hạn|khoá/);
+  await assert.rejects(() => svc.undoApprove(1), /hết hạn|khoá/);
+  await assert.rejects(() => svc.cancelByCode(s3Retry.code), /hết hạn|khoá/);
+  assert.equal((await svc.lookup(s3Retry.code)).status, 'HetSuKien');
   const wb2 = await buildWorkbook();
   assert.equal(wb2.worksheets.length, 3);
 
   await db.pool.end();
-  console.log('✓ Integration tests (DB, concurrency, kill blow, undo, cancel, cooldown, duplicate, Excel, BOSS_HP sync, time-up)');
+  console.log('✓ Integration tests (DB, concurrency, kill blow, non-kill undo, re-roll, cooldown on reject, cancel, duplicate, Excel, BOSS_HP sync, deadline lock)');
 }
 
 (async () => {

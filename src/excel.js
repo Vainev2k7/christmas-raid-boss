@@ -1,6 +1,7 @@
 'use strict';
 const ExcelJS = require('exceljs');
-const { pool } = require('./db');
+const { tx } = require('./db');
+const { finalizeIfExpired } = require('./service');
 
 const fmtDate = (d) => (d ? new Date(d).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }) : '');
 
@@ -14,13 +15,33 @@ function addSheet(wb, name, columns, rows) {
 }
 
 async function buildWorkbook() {
+  await finalizeIfExpired();
+
+  const { subs, players } = await tx(async (c) => {
+    await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const s = (await c.query(
+      `SELECT id, code, discord, ingame, game, status, input_value, raw_damage, capped_damage, applied_damage,
+              multiplier, exp, is_kill, hp_before, hp_after, reject_reason, created_at, reviewed_at
+       FROM submissions ORDER BY created_at`
+    )).rows;
+    const p = (await c.query(
+      `SELECT (array_agg(discord ORDER BY created_at DESC))[1] AS discord,
+              string_agg(DISTINCT ingame, ', ') AS ingames,
+              COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE status='DaTinh')::int AS approved,
+              COUNT(*) FILTER (WHERE status='TuChoi')::int AS rejected,
+              COUNT(*) FILTER (WHERE status='ChoDuyet')::int AS pending,
+              COUNT(*) FILTER (WHERE status='HetSuKien')::int AS expired,
+              COALESCE(SUM(applied_damage),0)::bigint AS damage,
+              COALESCE(SUM(exp),0)::bigint AS exp,
+              BOOL_OR(is_kill) AS killer
+       FROM submissions GROUP BY discord_key ORDER BY damage DESC`
+    )).rows;
+    return { subs: s, players: p };
+  });
+
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Christmas Raid Boss';
-
-  const subs = (await pool.query(
-    `SELECT id, code, discord, ingame, game, status, input_value, raw_damage, capped_damage, applied_damage,
-            multiplier, exp, is_kill, hp_before, hp_after, reject_reason, created_at, reviewed_at
-     FROM submissions ORDER BY created_at`)).rows;
   const num = (v) => (v == null ? null : Number(v));
 
   addSheet(wb, 'LuotDame', [
@@ -41,28 +62,21 @@ async function buildWorkbook() {
     ['Thời gian duyệt', 'reviewed_at', 20],
   ], subs.filter((s) => s.status === 'DaTinh').map((s) => ({
     code: s.code, discord: s.discord, ingame: s.ingame, item: 'EXP', applied_damage: num(s.applied_damage),
-    multiplier: s.multiplier, exp: num(s.exp), reviewed_at: fmtDate(s.reviewed_at),
+    multiplier: s.multiplier != null ? Number(s.multiplier) : null, exp: num(s.exp), reviewed_at: fmtDate(s.reviewed_at),
   })));
 
-  const players = (await pool.query(
-    `SELECT (array_agg(discord ORDER BY created_at DESC))[1] AS discord,
-            string_agg(DISTINCT ingame, ', ') AS ingames,
-            COUNT(*)::int AS total,
-            COUNT(*) FILTER (WHERE status='DaTinh')::int AS approved,
-            COUNT(*) FILTER (WHERE status='TuChoi')::int AS rejected,
-            COUNT(*) FILTER (WHERE status='ChoDuyet')::int AS pending,
-            COALESCE(SUM(applied_damage),0)::bigint AS damage,
-            COALESCE(SUM(exp),0)::bigint AS exp,
-            BOOL_OR(is_kill) AS killer
-     FROM submissions GROUP BY discord_key ORDER BY damage DESC`)).rows;
   addSheet(wb, 'NguoiChoi', [
     ['Hạng', 'rank', 6], ['Discord', 'discord', 20], ['Tên game', 'ingames', 24], ['Tổng lượt gửi', 'total'],
-    ['Đã tính', 'approved'], ['Từ chối', 'rejected'], ['Chờ duyệt', 'pending'], ['Tổng dame', 'damage'],
-    ['Tổng EXP', 'exp'], ['Kết liễu', 'killer', 9],
-  ], players.map((p, i) => ({ ...p, rank: i + 1, damage: Number(p.damage), exp: Number(p.exp), killer: p.killer ? 'X' : '' })));
+    ['Đã tính', 'approved'], ['Từ chối', 'rejected'], ['Chờ duyệt', 'pending'], ['Hết sự kiện', 'expired'],
+    ['Tổng dame', 'damage'], ['Tổng EXP', 'exp'], ['Kết liễu', 'killer', 9],
+  ], players.map((p, i) => ({
+    ...p, rank: i + 1, damage: Number(p.damage), exp: Number(p.exp), killer: p.killer ? 'X' : '',
+  })));
 
   for (const ws of wb.worksheets) {
-    ws.columns.forEach((col) => { if (/dame|HP|EXP|Số lượng/i.test(col.header)) col.numFmt = '#,##0'; });
+    ws.columns.forEach((col) => {
+      if (/dame|HP|EXP|Số lượng/i.test(col.header)) col.numFmt = '#,##0';
+    });
   }
   return wb;
 }
