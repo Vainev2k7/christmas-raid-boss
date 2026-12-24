@@ -56,7 +56,7 @@ async function createSubmission({ discord, ingame, game, image, mime, ip }) {
       const wait = cfg.cooldownMs - (Date.now() - new Date(last.rows[0].created_at).getTime());
       if (wait > 0) throw new UserError(`Vui lòng chờ ${Math.ceil(wait / 1000)} giây nữa mới được submit tiếp`, 429);
     }
-    const dup = await c.query('SELECT 1 FROM submissions WHERE image_hash = $1', [hash]);
+    const dup = await c.query(`SELECT 1 FROM submissions WHERE image_hash = $1 AND status <> 'TuChoi'`, [hash]);
     if (dup.rowCount) throw new UserError('Ảnh này đã được submit trước đó', 409);
     const code = newCode();
     await c.query(
@@ -107,6 +107,47 @@ async function reject(id, reason) {
   if (!r.rowCount) throw new UserError('Không tìm thấy hoặc lượt đã được xử lý', 409);
 }
 
+async function cancelByCode(code) {
+  const clean = String(code || '').trim().toUpperCase();
+  const r = await pool.query(
+    `DELETE FROM submissions WHERE code = $1 AND status = 'ChoDuyet' RETURNING code`,
+    [clean]
+  );
+  if (!r.rowCount) throw new UserError('Không thể huỷ: mã không tồn tại hoặc lượt đã được admin xử lý', 409);
+  return { ok: true, code: r.rows[0].code };
+}
+
+async function undoApprove(id) {
+  return tx(async (c) => {
+    const ev = (await c.query('SELECT * FROM event_state WHERE id = 1 FOR UPDATE')).rows[0];
+    const sub = (await c.query('SELECT id, status, applied_damage, is_kill FROM submissions WHERE id = $1 FOR UPDATE', [id])).rows[0];
+    if (!sub) throw new UserError('Không tìm thấy lượt submit', 404);
+    if (sub.status !== 'DaTinh') throw new UserError(`Chỉ hoàn tác được lượt Đã tính (hiện tại: ${sub.status})`, 409);
+
+    const newHp = Math.min(Number(ev.max_hp), Number(ev.hp) + Number(sub.applied_damage || 0));
+    await c.query(
+      `UPDATE event_state
+       SET hp = $1::bigint,
+           ended_at = CASE WHEN $1::bigint > 0 AND end_reason = 'BossDefeated' THEN NULL ELSE ended_at END,
+           end_reason = CASE WHEN $1::bigint > 0 AND end_reason = 'BossDefeated' THEN NULL ELSE end_reason END
+       WHERE id = 1`,
+      [newHp]
+    );
+    await c.query(
+      `UPDATE submissions
+       SET status = 'ChoDuyet', input_value = NULL, raw_damage = NULL, capped_damage = NULL,
+           applied_damage = NULL, multiplier = NULL, exp = NULL, is_kill = FALSE,
+           hp_before = NULL, hp_after = NULL, reviewed_at = NULL
+       WHERE id = $1`,
+      [id]
+    );
+    if (sub.is_kill && newHp > 0) {
+      await c.query(`UPDATE submissions SET status = 'ChoDuyet', reviewed_at = NULL WHERE status = 'HetSuKien'`);
+    }
+    return { ok: true, hpAfter: newHp };
+  });
+}
+
 async function lookup(code) {
   const { rows } = await pool.query(
     `SELECT code, discord, ingame, game, status, applied_damage, raw_damage, multiplier, exp, is_kill,
@@ -126,4 +167,4 @@ async function leaderboard(limit = 50) {
   return rows.map((r) => ({ ...r, damage: Number(r.damage), exp: Number(r.exp) }));
 }
 
-module.exports = { cfg, UserError, getState, createSubmission, approve, reject, lookup, leaderboard };
+module.exports = { cfg, UserError, getState, createSubmission, approve, reject, cancelByCode, undoApprove, lookup, leaderboard };

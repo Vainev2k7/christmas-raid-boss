@@ -60,6 +60,10 @@ app.post('/api/submit', rateLimit({ windowMs: 60_000, limit: 10 }), (req, res, n
   res.json(r);
 }));
 
+app.post('/api/cancel/:code', rateLimit({ windowMs: 60_000, limit: 15 }), wrap(async (req, res) => {
+  res.json(await svc.cancelByCode(req.params.code));
+}));
+
 // ---------- Admin ----------
 app.use(['/admin', '/api/admin'], adminAuth);
 app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, '..', 'views', 'admin.html')));
@@ -83,6 +87,9 @@ app.post('/api/admin/approve/:id', wrap(async (req, res) => {
 app.post('/api/admin/reject/:id', wrap(async (req, res) => {
   await svc.reject(Number(req.params.id), req.body.reason);
   res.json({ ok: true });
+}));
+app.post('/api/admin/undo/:id', wrap(async (req, res) => {
+  res.json(await svc.undoApprove(Number(req.params.id)));
 }));
 app.get('/api/admin/export.xlsx', wrap(async (req, res) => {
   const wb = await buildWorkbook();

@@ -93,14 +93,36 @@ async function testIntegration() {
   assert.equal(wb.getWorksheet('VatPham').rowCount, 3);  // header + 2 DaTinh
   assert.equal(wb.getWorksheet('NguoiChoi').rowCount, 4); // header + 3 players
 
-  // 5. Đổi BOSS_HP: tự cập nhật max_hp và hp = max(0, BOSS_HP - tổng dame đã tính)
+  // 5. Admin hoàn tác đòn kết liễu -> trả HP, mở lại event, s3 quay lại ChoDuyet
+  const undone = await svc.undoApprove(2);
+  assert.equal(undone.hpAfter, 500_000);
+  const stAfterUndo = await svc.getState();
+  assert.equal(stAfterUndo.hp, 500_000);
+  assert.equal(stAfterUndo.open, true);
+  assert.equal((await svc.lookup(s2.code)).status, 'ChoDuyet');
+  assert.equal((await svc.lookup(s3.code)).status, 'ChoDuyet');
+
+  // Người chơi không thể huỷ lượt đã tính (s1), nhưng huỷ được lượt ChoDuyet (s3) và gửi lại ngay cùng ảnh
+  await assert.rejects(() => svc.cancelByCode(s1.code), /Không thể huỷ/);
+  await svc.cancelByCode(s3.code);
+  assert.equal(await svc.lookup(s3.code), null);
+  const s3Retry = await svc.createSubmission({ discord: 'Carol#3', ingame: 'Car2', game: 'arcaea', image: png('img3'), mime: 'image/png' });
+  assert.match(s3Retry.code, /^XMAS-/);
+
+  // Admin từ chối s2 -> Bob có thể gửi lại đúng ảnh img2 (sau khi hết cooldown)
+  await svc.reject(2, 'Nhập sai tên');
+  await db.pool.query(`UPDATE submissions SET created_at = now() - interval '10 minutes' WHERE id = 2`);
+  const s2Retry = await svc.createSubmission({ discord: 'Bob#2', ingame: 'BobFixed', game: 'phigros', image: png('img2'), mime: 'image/png' });
+  assert.match(s2Retry.code, /^XMAS-/);
+
+  // 6. Đổi BOSS_HP: tự cập nhật max_hp và hp = max(0, BOSS_HP - tổng dame đã tính)
   await db.init(2_000_000);
   const stResync = await svc.getState();
   assert.equal(stResync.maxHp, 2_000_000);
-  assert.equal(stResync.hp, 500_000); // đã gây 1,500,000 dame trước đó
+  assert.equal(stResync.hp, 1_000_000); // chỉ còn s1 (1,000,000) là DaTinh
   assert.equal(stResync.open, true);
 
-  // 6. Hết giờ nhưng boss chưa chết -> đóng submit, vẫn xuất Excel được
+  // 7. Hết giờ nhưng boss chưa chết -> đóng submit, vẫn xuất Excel được
   await db.pool.query('UPDATE event_state SET hp = 100, ended_at = NULL, end_reason = NULL WHERE id = 1');
   svc.cfg.eventEnd = new Date(Date.now() - 1000);
   await assert.rejects(() => svc.createSubmission({ discord: 'Eve', ingame: 'E', game: 'arcaea', image: png('img5'), mime: 'image/png' }), /hết hạn/);
@@ -108,7 +130,7 @@ async function testIntegration() {
   assert.equal(wb2.worksheets.length, 3);
 
   await db.pool.end();
-  console.log('✓ Integration tests (DB, concurrency, kill blow, cooldown, duplicate, Excel, BOSS_HP sync, time-up)');
+  console.log('✓ Integration tests (DB, concurrency, kill blow, undo, cancel, cooldown, duplicate, Excel, BOSS_HP sync, time-up)');
 }
 
 (async () => {

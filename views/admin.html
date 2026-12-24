@@ -115,6 +115,7 @@ async function loadList() {
             ${r.status === 'TuChoi' ? `Lý do: ${esc(r.reject_reason || '(không ghi)')}` : ''}
             ${r.reviewed_at ? `<br>Xử lý lúc: ${new Date(r.reviewed_at).toLocaleString('vi-VN')}` : ''}
           </div>
+          ${r.status === 'DaTinh' ? `<div class="row"><button class="red undoBtn">↩ Hoàn tác (trả HP về hàng chờ)</button></div><div class="err"></div>` : ''}
         `}
       </div>
     </div>
@@ -156,6 +157,13 @@ $('list').addEventListener('click', async (e) => {
     const d = await res.json().catch(() => ({ error: 'Lỗi' }));
     if (!res.ok) { errEl.textContent = d.error; e.target.disabled = false; return; }
     item.remove();
+  } else if (e.target.classList.contains('undoBtn')) {
+    if (!confirm('Hoàn tác lượt này? HP boss sẽ được cộng lại và lượt quay về Chờ duyệt.')) return;
+    e.target.disabled = true; errEl.textContent = '';
+    const res = await fetch('/api/admin/undo/' + id, { method: 'POST' });
+    const d = await res.json().catch(() => ({ error: 'Lỗi' }));
+    if (!res.ok) { errEl.textContent = d.error; e.target.disabled = false; return; }
+    item.remove(); loadState();
   }
 });
 

@@ -25,7 +25,7 @@ async function init(maxHp) {
       game TEXT NOT NULL CHECK (game IN ('arcaea','phigros')),
       image BYTEA NOT NULL,
       image_mime TEXT NOT NULL,
-      image_hash TEXT NOT NULL UNIQUE,
+      image_hash TEXT NOT NULL,
       status TEXT NOT NULL DEFAULT 'ChoDuyet'
         CHECK (status IN ('ChoDuyet','DaTinh','TuChoi','HetSuKien')),
       input_value TEXT,
@@ -42,6 +42,8 @@ async function init(maxHp) {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       reviewed_at TIMESTAMPTZ
     );
+    ALTER TABLE submissions DROP CONSTRAINT IF EXISTS submissions_image_hash_key;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sub_image_hash_active ON submissions (image_hash) WHERE status <> 'TuChoi';
     CREATE INDEX IF NOT EXISTS idx_sub_discord ON submissions (discord_key, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_sub_status ON submissions (status, created_at);
   `);
